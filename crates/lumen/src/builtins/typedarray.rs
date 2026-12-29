@@ -1732,6 +1732,28 @@ impl Interp {
         Ok(view)
     }
 
+    /// Adopt an owned byte buffer as a fresh `Uint8Array` backed by the realm's intrinsic
+    /// `%Uint8Array.prototype%` without copying its contents or invoking the JS constructor.
+    pub fn make_owned_uint8array(&mut self, bytes: Vec<u8>) -> Result<Value, Value> {
+        let proto = self
+            .extra_protos
+            .get("Uint8Array")
+            .cloned()
+            .ok_or_else(|| self.make_error("TypeError", "Uint8Array intrinsic missing"))?;
+        self.make_owned_uint8array_with_proto(bytes, &Value::Obj(proto))
+    }
+
+    /// Create a fresh `Uint8Array` from a borrowed slice backed by `%Uint8Array.prototype%`
+    /// without invoking the JS constructor or zero-filling before copying.
+    pub fn make_uint8array_fast(&mut self, bytes: &[u8]) -> Result<Value, Value> {
+        let proto = self
+            .extra_protos
+            .get("Uint8Array")
+            .cloned()
+            .ok_or_else(|| self.make_error("TypeError", "Uint8Array intrinsic missing"))?;
+        self.make_uint8array_with_proto(bytes, &Value::Obj(proto))
+    }
+
     fn byte_view_with_proto(
         &mut self,
         bytes: std::borrow::Cow<'_, [u8]>,
@@ -2513,3 +2535,4 @@ fn ta_from(i: &mut Interp, this: Value, args: &[Value]) -> Result<Value, Value> 
 // Date  (treated entirely as UTC — getTimezoneOffset is 0 — which is enough for most test262 Date
 // tests, which use explicit timestamps. Calendar math uses the days-from-civil algorithm.)
 // ---------------------------------------------------------------------------------------------
+

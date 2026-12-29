@@ -2535,4 +2535,3 @@ fn ta_from(i: &mut Interp, this: Value, args: &[Value]) -> Result<Value, Value> 
 // Date  (treated entirely as UTC — getTimezoneOffset is 0 — which is enough for most test262 Date
 // tests, which use explicit timestamps. Calendar math uses the days-from-civil algorithm.)
 // ---------------------------------------------------------------------------------------------
-

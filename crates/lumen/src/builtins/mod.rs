@@ -9352,14 +9352,20 @@ pub(crate) fn nf_string_match(i: &mut Interp, this: Value, a: &[Value]) -> Resul
     // A plain non-global RegExp with just its own lastIndex cannot
     // override @@match, flags or exec. Guard all inherited getters live.
     // Keep RegExpBuiltinExec for captures, sticky updates and legacy statics.
-    if let (Value::Str(_), Value::Obj(o)) = (&this, &regexp) {
+    if let (Value::Str(s), Value::Obj(o)) = (&this, &regexp) {
         if !i.multi_realm()
             && i.depth + 3 < crate::interpreter::MAX_EVAL_DEPTH
             && o.borrow().props.observed_instance_capacity() == 1
-            && inherited_exec_program(i, o).is_some_and(|re| !re.global)
             && regexp_literal_match_is_canonical(i)
         {
-            return regexp_exec(i, regexp, &[this]);
+            if let Some(re) = inherited_exec_program(i, o) {
+                if !re.global {
+                    return regexp_exec(i, regexp, &[this]);
+                }
+                if regexp::direct_global_match_target(i, o).is_some() {
+                    return regexp::match_global_direct(i, o, &re, s);
+                }
+            }
         }
     }
     if matches!(regexp, Value::Obj(_)) {

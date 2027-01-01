@@ -581,9 +581,86 @@ fn require_regexp_this(i: &mut Interp, this: &Value, name: &str) -> Result<(), V
     }
 }
 
+/// Plain single-realm global RegExp with writable data `lastIndex` and no own flag/exec overrides.
+pub(super) fn direct_global_match_target(
+    i: &Interp,
+    obj: &Gc,
+) -> Option<Rc<crate::regex::Regex>> {
+    if i.multi_realm() || i.depth >= crate::interpreter::MAX_EVAL_DEPTH {
+        return None;
+    }
+    let ptr = Rc::as_ptr(obj) as usize;
+    let re = i.regexps.get(&ptr)?.clone();
+    if !re.global {
+        return None;
+    }
+    let proto = i.extra_protos.get("RegExp")?;
+    let b = obj.borrow();
+    if !matches!(b.exotic, Exotic::None)
+        || b.proto.as_ref().is_none_or(|p| !Rc::ptr_eq(p, proto))
+    {
+        return None;
+    }
+    let last = b.props.get("lastIndex")?;
+    if last.accessor() || !last.writable() {
+        return None;
+    }
+    if b.props.entry_at(1).is_some()
+        && [
+            "exec",
+            "flags",
+            "hasIndices",
+            "global",
+            "ignoreCase",
+            "multiline",
+            "dotAll",
+            "unicode",
+            "unicodeSets",
+            "sticky",
+        ]
+        .iter()
+        .any(|name| b.props.contains(name))
+    {
+        return None;
+    }
+    Some(re)
+}
+
+/// Collect global RegExp matches without allocating intermediate JS exec result arrays or
+/// updating `lastIndex` between matches.
+pub(super) fn match_global_direct(
+    i: &mut Interp,
+    obj: &Gc,
+    re: &Rc<crate::regex::Regex>,
+    input: &crate::lstr::LStr,
+) -> Result<Value, Value> {
+    obj.borrow_mut()
+        .props
+        .get_mut("lastIndex")
+        .expect("checked data property")
+        .set_value(Value::Num(0.0));
+    let text = i.re_text(re.unicode, input);
+    let mut results: Vec<Value> = Vec::new();
+    visit_replace_matches::<false>(i, obj, re, 0, input, &text, |start, end, _| {
+        results.push(Value::Str(text.capture_string(start, end)));
+    })?;
+    if results.is_empty() {
+        Ok(Value::Null)
+    } else {
+        Ok(i.make_array(results))
+    }
+}
+
 pub(super) fn re_sym_match(i: &mut Interp, this: Value, a: &[Value]) -> Result<Value, Value> {
     require_regexp_this(i, &this, "[Symbol.match]")?;
     let s = ab(i.to_string(&arg(a, 0)))?;
+    if literal_match_dependencies_canonical(i) {
+        if let Value::Obj(obj) = &this {
+            if let Some(re) = direct_global_match_target(i, obj) {
+                return match_global_direct(i, obj, &re, &s);
+            }
+        }
+    }
     let flags = ab(i.get_member(&this, "flags"))?;
     let flags = ab(i.to_string(&flags))?;
     if !flags.contains('g') {
@@ -591,6 +668,11 @@ pub(super) fn re_sym_match(i: &mut Interp, this: Value, a: &[Value]) -> Result<V
     }
     let unicode = flags.contains('u') || flags.contains('v');
     set_throw(i, &this, "lastIndex", Value::Num(0.0))?;
+    if let Value::Obj(obj) = &this {
+        if let Some((re, _)) = literal_replace_target(i, obj, &flags) {
+            return match_global_direct(i, obj, &re, &s);
+        }
+    }
     let mut results: Vec<Value> = Vec::new();
     loop {
         let result = regexp_exec_abstract(i, &this, s.clone())?;
